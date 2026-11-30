@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
+  <nav class="menubar" id="menubar" aria-label="Menu principal"></nav>
   <header class="topbar">
     <div class="brand">
       <span class="brand-mark" aria-hidden="true"></span>
@@ -46,6 +47,19 @@
         </div>
         <div class="quick-body" id="quickBody"></div>
       </section>
+      <section class="panel quick stab" id="stab" aria-label="Comando das patolas">
+        <header><span>Patolas</span><button class="mini" title="Recolher / expandir">–</button></header>
+        <div class="quick-status">
+          <div class="flags" id="stabFlags"></div>
+          <div class="stab-actions">
+            <button class="btn" id="stabExtAll" title="Sobe os pés, estende as vigas e apoia no solo">Estender todas</button>
+            <button class="btn" id="stabRetAll" title="Sobe os pés e recolhe as vigas">Recolher todas</button>
+          </div>
+        </div>
+        <div class="quick-body" id="stabBody"></div>
+      </section>
+      <div class="pause-badge" id="pauseBadge" hidden>❚❚ Pausado · Espaço continua</div>
+      <div class="toast" id="toast" role="status" hidden></div>
       <div class="alarm" id="alarm" role="alert" hidden><span id="alarmText"></span></div>
     </div>
 
@@ -62,7 +76,7 @@
       </div>
     </section>
 
-    <section class="panel diagram" aria-label="Diagrama de carga">
+    <section class="panel diagram" id="diagramPanel" aria-label="Diagrama de carga">
       <header><span>Diagrama de carga</span><button id="btnChartImg" class="mini" hidden>ver original</button></header>
       <div class="diagram-body">
         <canvas id="diagram"></canvas>
@@ -71,6 +85,16 @@
     </section>
 
   </main>
+
+  <!-- diálogo (estilo janela) e seletor de arquivo de cenário -->
+  <div class="dlg-back" id="dlg" hidden>
+    <div class="dlg" role="dialog" aria-modal="true">
+      <div class="dlg-bar"><span class="dlg-title"></span><button class="dlg-x" data-close title="Fechar">✕</button></div>
+      <div class="dlg-body"></div>
+      <div class="dlg-foot"><button class="btn dlg-ok" data-close>OK</button></div>
+    </div>
+  </div>
+  <input type="file" id="fileOpen" accept=".json,application/json" hidden>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
@@ -83,6 +107,7 @@
   <script src="js/kinematics.js"></script>
   <script src="js/scene.js"></script>
   <script src="js/diagram.js"></script>
+  <script src="js/menu.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

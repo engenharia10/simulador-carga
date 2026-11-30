@@ -208,6 +208,7 @@
       const ground = mesh(new THREE.PlaneGeometry(360, 360), gm, false);
       ground.rotation.x = -Math.PI / 2; S.add(ground);
       const grid = new THREE.GridHelper(60, 60, 0x55595b, 0x6a6e70);
+      this.grid = grid;
       grid.position.y = 0.004; grid.material.transparent = true; grid.material.opacity = 0.16; grid.material.depthWrite = false; S.add(grid);
 
       const circ = [];
@@ -798,11 +799,13 @@
       });
     }
 
-    updateStabs(t) {
-      const p1 = clamp(t / 0.6, 0, 1), p2 = clamp((t - 0.6) / 0.4, 0, 1);
-      this.stabs.forEach(({ sd, y, hw, sides }) => {
-        const half = hw + (sd.extended / 2 - hw) * p1;
-        sides.forEach(({ s, beam, band, bl, legHead, leg, rod, pad, mat }) => {
+    /** Cada patola tem viga (oExt) e pé (oLeg) independentes. sides[0] = direita (-z), sides[1] = esquerda (+z). */
+    updateStabs(st) {
+      this.stabs.forEach(({ sd, y, hw, sides }, i) => {
+        sides.forEach(({ s, beam, band, bl, legHead, leg, rod, pad, mat }, j) => {
+          const k = i * 2 + j;
+          const p1 = clamp(st.oExt ? st.oExt[k] : 1, 0, 1), p2 = clamp(st.oLeg ? st.oLeg[k] : 1, 0, 1);
+          const half = hw + (sd.extended / 2 - hw) * p1;
           beam.position.set(sd.x, y, s * (half - bl / 2));
           band.position.set(sd.x, y, s * (half - 0.2));
           const z = s * (half + 0.12);
@@ -853,7 +856,7 @@
         eyeB.position.y = d;
       });
 
-      this.updateStabs(st.outrigger);
+      this.updateStabs(st);
 
       // guincho: tambor gira conforme o cabo é pago/recolhido; cabo segue por cima das lanças
       if (this.winch) {
@@ -905,6 +908,15 @@
       const danger = ev.col.count > 0 || ev.util > 1 || (ev.susp > 0 && !!ev.cap.reason);
       const e = danger ? 0.18 + 0.18 * Math.sin(time * 9) : 0;
       this.alarmMats.forEach(m => m.emissive.setRGB(e, 0, 0));
+    }
+
+    /* ------------------------------------------------------ opções de exibição */
+    setGrid(on) { this.grid.visible = on; }
+    setRings(on) { this.ringsOn = on; this.workRing.visible = this.maxRing.visible = this.hookMark.visible = on; }
+    /** Renderiza e devolve a imagem atual da cena (PNG, data URL). */
+    snapshot() {
+      this.renderer.render(this.scene, this.camera);
+      return this.renderer.domElement.toDataURL('image/png');
     }
 
     /* --------------------------------------------------------------- câmera */

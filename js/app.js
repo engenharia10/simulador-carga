@@ -21,6 +21,11 @@
   const keys = new Set();
   const settings = { limiter: true, speed: 3 };
   let blockedUntil = 0, blockedMsg = '';
+  const held = new Map();          // botões "segure para mover": id do dof → direção (+1/-1)
+  let stabSeq = null;              // sequência automática das patolas: { mode: 'extend'|'retract', phase }
+  let paused = false;              // Simulação › Pausar
+  const hist = { stack: [], idx: -1, lastJson: '', changedAt: 0 };   // Editar › Desfazer / Refazer
+  const REPO_URL = 'https://github.com/engenharia10/simulador-carga';
   const pend = { ux: 0, uz: 0, vx: 0, vz: 0, prev: null, pvx: 0, pvz: 0 };
   let lastEv = null, lastHookW = new THREE.Vector3();
 
@@ -62,8 +67,11 @@
       slew: 0,
       angles: model.booms.map(b => clamp(0, b.angle.min, b.angle.max)),
       ext: model.booms.map(() => 0),
-      cable: 1.5, load: model.defaultLoad, outrigger: 1, extMode: 'seq'
+      cable: 1.5, load: model.defaultLoad, extMode: 'seq',
+      oExt: new Array(model.stabilizers.length * 2).fill(1),   // vigas das patolas (0..1)
+      oLeg: new Array(model.stabilizers.length * 2).fill(1)    // pés das patolas (0..1, 1 = no solo)
     };
+    stabSeq = null; held.clear();
     const pr = model.presets.find(p => p.name === model.defaultPreset) || model.presets[0];
     if (pr) applyPreset(st, pr);
     tgt = clone(st);
@@ -86,7 +94,7 @@
       if (p) applyPreset(st, p);
       if (q.has('carga')) st.load = clamp(+q.get('carga') || 0, 0, model.maxLoad);
       if (q.has('giro')) st.slew = clamp(+q.get('giro') || 0, model.column.slew.min, model.column.slew.max);
-      if (q.get('patolas') === '0') st.outrigger = 0;
+      if (q.get('patolas') === '0') { st.oExt.fill(0); st.oLeg.fill(0); }
       if (q.has('vista')) view = q.get('vista');
       tgt = clone(st);
       buildControls();
@@ -96,6 +104,8 @@
     lastEv = evaluate(st);
     lastHookW.set(model.column.x + lastEv.kin.hook.x * Math.cos(st.slew * DEG), lastEv.kin.hook.y, -lastEv.kin.hook.x * Math.sin(st.slew * DEG));
     setView(view, true);
+    setPaused(false);
+    histReset();
     try { history.replaceState(null, '', '#' + id); } catch (e) { /* file:// */ }
   }
 
@@ -128,10 +138,39 @@
       id: 'cable', label: 'Cabo (desce / sobe)', min: 0.2, max: model.winch.maxCable, step: 0.05, unit: 'm', dec: 2,
       speed: model.winch.speed, get: s => s.cable, set: (s, v) => { s.cable = v; }, keys: KEYMAP.cable
     });
-    dofs.push({
-      id: 'outrigger', hidden: true, min: 0, max: 1, speed: 1 / model.stabilizerTime,
-      get: s => s.outrigger, set: (s, v) => { s.outrigger = v; }
-    });
+    // patolas: viga e pé independentes por lado (k = estabilizador*2 + lado; lado 0 = direita, 1 = esquerda)
+    const nS = model.stabilizers.length, sideName = ['direita', 'esquerda'], sideCode = ['D', 'E'];
+    model.stabilizers.forEach((sd, i) => [1, 0].forEach(j => {
+      const k = i * 2 + j;
+      const pos = nS === 2 ? (i === 0 ? 'dianteira' : 'traseira') : `nº ${i + 1}`;
+      const code = (nS === 2 ? (i === 0 ? 'D' : 'T') : String(i + 1)) + sideCode[j];
+      const name = `Patola ${pos} ${sideName[j]}`;
+      dofs.push({ id: 'oe' + k, stab: 'ext', k, code, name, label: 'Viga', min: 0, max: 1, step: 0.01, unit: '%', dec: 0, disp: 100,
+        speed: 1 / (model.stabilizerTime * 0.6), get: s => s.oExt[k], set: (s, v) => { s.oExt[k] = v; } });
+      dofs.push({ id: 'og' + k, stab: 'leg', k, code, name, label: 'Pé', min: 0, max: 1, step: 0.01, unit: '%', dec: 0, disp: 100,
+        speed: 1 / (model.stabilizerTime * 0.4), get: s => s.oLeg[k], set: (s, v) => { s.oLeg[k] = v; } });
+    }));
+  }
+
+  /* ------------------------------------------------------- patolas: todas */
+  const allOn = arr => arr.every(v => v >= 0.999), allOff = arr => arr.every(v => v <= 0.001);
+  function stabAll(extend) { stabSeq = { mode: extend ? 'extend' : 'retract', phase: 0 }; }
+  function stabToggleAll() { stabAll(!(allOn(st.oExt) && allOn(st.oLeg) && (!stabSeq || stabSeq.mode === 'extend'))); }
+  /** Sequência real: para estender, sobe os pés das vigas que vão se mover, estende as vigas e depois baixa os pés;
+   *  para recolher, sobe todos os pés e depois recolhe as vigas. */
+  function stabSeqTick() {
+    if (!stabSeq) return;
+    const n = st.oExt.length;
+    if (stabSeq.mode === 'extend') {
+      if (stabSeq.phase === 0) {
+        const moving = [...Array(n).keys()].filter(k => st.oExt[k] < 0.999);
+        moving.forEach(k => { tgt.oLeg[k] = 0; });
+        if (moving.every(k => st.oLeg[k] <= 0.001)) { tgt.oExt.fill(1); stabSeq.phase = 1; }
+      } else if (allOn(st.oExt)) { tgt.oLeg.fill(1); stabSeq = null; }
+    } else {
+      if (stabSeq.phase === 0) { tgt.oLeg.fill(0); if (allOff(st.oLeg)) { tgt.oExt.fill(0); stabSeq.phase = 1; } }
+      else if (allOff(st.oExt)) stabSeq = null;
+    }
   }
   const dof = id => dofs.find(d => d.id === id);
 
@@ -157,7 +196,7 @@
 
     const so = sec('Operação');
     const outBtn = el('button', 'btn wide', '');
-    outBtn.addEventListener('click', () => { tgt.outrigger = tgt.outrigger > 0.5 ? 0 : 1; });
+    outBtn.addEventListener('click', stabToggleAll);
     ui.outBtn = outBtn;
     so.appendChild(rowWith('Patolas', outBtn));
 
@@ -187,11 +226,13 @@
       list.appendChild(el('div', null, `<span><kbd>${d.keys[0]}</kbd><kbd>${d.keys[1]}</kbd></span><span>${name}</span>`));
     });
     list.appendChild(el('div', null, `<span><kbd>←</kbd><kbd>→</kbd></span><span>Giro</span>`));
-    list.appendChild(el('div', null, `<span><kbd>P</kbd></span><span>Patolas</span>`));
+    list.appendChild(el('div', null, `<span><kbd>P</kbd></span><span>Patolas (todas)</span>`));
+    list.appendChild(el('div', null, `<span><kbd>H</kbd></span><span>Mostrar / esconder painéis</span>`));
     sk.appendChild(list);
 
     buildQuick();
-    requestAnimationFrame(quickApply);
+    buildStab();
+    requestAnimationFrame(applyFloats);
   }
 
   /** Painel compacto sobre a cena: alavancas verticais de ângulo e extensão por lança. */
@@ -254,30 +295,63 @@
     ui.quickLoad = { input: lin, out: lc.querySelector('output') };
   }
 
-  /* ---------------------------------------------- comando rápido: mover / redimensionar */
-  const QP_KEY = 'simuladorCarga.quickPanel.v2';
-  const qp = { x: null, y: null, s: 1 };
-
-  function quickApply() {
-    const el = $('#quick'), wrap = el.parentElement;
-    if (!el.offsetWidth) return;
-    const W = wrap.clientWidth, H = wrap.clientHeight;
-    if (qp.x == null || qp.y == null) {           // posição padrão (definida no CSS)
-      const r = el.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
-      qp.x = r.left - wr.left; qp.y = r.top - wr.top;
-    }
-    qp.s = clamp(qp.s, 0.6, Math.max(0.6, Math.min(2.5, W / el.offsetWidth, H / el.offsetHeight)));
-    const w = el.offsetWidth * qp.s, h = el.offsetHeight * qp.s;
-    qp.x = clamp(qp.x, 0, Math.max(0, W - w));
-    qp.y = clamp(qp.y, 0, Math.max(0, H - h));
-    Object.assign(el.style, { left: qp.x + 'px', top: qp.y + 'px', right: 'auto', bottom: 'auto', scale: String(qp.s), transformOrigin: '0 0' });
+  /** Painel de patolas: para cada patola, alavanca da VIGA (estende/recolhe) e do PÉ (desce/sobe). */
+  function buildStab() {
+    const body = $('#stabBody');
+    body.innerHTML = '';
+    let lastK = null;
+    dofs.filter(d => d.stab).forEach(d => {
+      const isLeg = d.stab === 'leg';
+      const col = el('div', 'lever stab-l' + (lastK !== null && d.k !== lastK ? ' sep' : ''));
+      lastK = d.k;
+      col.title = `${d.name} · ${isLeg ? 'pé (desce / sobe)' : 'viga (estende / recolhe)'}`;
+      const btns = isLeg
+        ? `<button class="step hold" data-dir="-1" title="Subir pé (segure)">▲</button><button class="step hold" data-dir="1" title="Descer pé (segure)">▼</button>`
+        : `<button class="step hold" data-dir="-1" title="Recolher viga (segure)">◂</button><button class="step hold" data-dir="1" title="Estender viga (segure)">▸</button>`;
+      col.innerHTML = `<b>${d.code}</b><small>${isLeg ? 'PÉ' : 'VIGA'}</small>
+        <output class="ctl-val"></output>
+        <input type="range" min="0" max="1" step="0.01" aria-label="${col.title}">
+        <span class="keys">${btns}</span>`;
+      const input = col.querySelector('input');
+      // pé: alavanca invertida (para baixo = pé desce até o solo)
+      input.value = isLeg ? 1 - d.get(tgt) : d.get(tgt);
+      input.addEventListener('input', () => { stabSeq = null; const v = parseFloat(input.value); d.set(tgt, isLeg ? 1 - v : v); });
+      col.querySelectorAll('.hold').forEach(bt => {
+        const dir = +bt.dataset.dir;
+        const on = e => { e.preventDefault(); stabSeq = null; held.set(d.id, dir); bt.classList.add('on'); };
+        const off = () => { if (held.get(d.id) === dir) held.delete(d.id); bt.classList.remove('on'); };
+        bt.addEventListener('pointerdown', on);
+        ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => bt.addEventListener(ev, off));
+      });
+      body.appendChild(col);
+      ui.sliders.push({ d, input, out: col.querySelector('output'), row: col, sub: null, inv: isLeg });
+    });
   }
 
-  function quickSave() { try { localStorage.setItem(QP_KEY, JSON.stringify(qp)); } catch (e) { /* sem storage */ } }
+  /* ---------------------------------------- painéis flutuantes: mover / redimensionar */
+  const floats = [];
+  function applyFloats() { floats.forEach(f => f()); }
 
-  function initQuickPanel() {
-    const el = $('#quick'), head = el.querySelector('header');
-    try { const sv = JSON.parse(localStorage.getItem(QP_KEY) || 'null'); if (sv) Object.assign(qp, sv); } catch (e) { /* sem storage */ }
+  /** Torna um painel (sobre a cena) arrastável pelo cabeçalho e redimensionável pelos 4 cantos. */
+  function makeFloat(el, key) {
+    const head = el.querySelector('header');
+    const qp = { x: null, y: null, s: 1 };
+    try { const sv = JSON.parse(localStorage.getItem(key) || 'null'); if (sv) Object.assign(qp, sv); } catch (e) { /* sem storage */ }
+    const apply = () => {
+      const wrap = el.parentElement;
+      if (!el.offsetWidth) return;
+      const W = wrap.clientWidth, H = wrap.clientHeight;
+      if (qp.x == null || qp.y == null) {           // nunca movido: fica ancorado no canto definido no CSS
+        el.style.left = el.style.top = el.style.right = el.style.bottom = ''; el.style.scale = ''; el.style.transformOrigin = '';
+        return;
+      }
+      qp.s = clamp(qp.s, 0.6, Math.max(0.6, Math.min(2.5, W / el.offsetWidth, H / el.offsetHeight)));
+      const w = el.offsetWidth * qp.s, h = el.offsetHeight * qp.s;
+      qp.x = clamp(qp.x, 0, Math.max(0, W - w));
+      qp.y = clamp(qp.y, 0, Math.max(0, H - h));
+      Object.assign(el.style, { left: qp.x + 'px', top: qp.y + 'px', right: 'auto', bottom: 'auto', scale: String(qp.s), transformOrigin: '0 0' });
+    };
+    const save = () => { try { localStorage.setItem(key, JSON.stringify(qp)); } catch (e) { /* sem storage */ } };
     head.title = 'Arraste para mover · duplo clique restaura posição e tamanho';
     ['tl', 'tr', 'bl', 'br'].forEach(c => {
       const h = el.appendChild(document.createElement('span'));
@@ -286,11 +360,22 @@
     let op = null;
     const start = (e, mode, c) => {
       e.preventDefault();
+      if (qp.x == null || qp.y == null) {           // converte a posição ancorada em coordenadas
+        const r = el.getBoundingClientRect(), wr = el.parentElement.getBoundingClientRect();
+        qp.x = r.left - wr.left; qp.y = r.top - wr.top; qp.s = 1;
+      }
       op = { mode, c, px: e.clientX, py: e.clientY, x: qp.x, y: qp.y, s: qp.s, w0: el.offsetWidth, h0: el.offsetHeight };
       try { el.setPointerCapture(e.pointerId); } catch (err) { /* ponteiro sintético */ }
       el.classList.add(mode === 'drag' ? 'dragging' : 'resizing');
     };
-    head.addEventListener('pointerdown', e => { if (e.button === 0 && !e.target.closest('button')) start(e, 'drag'); });
+    let lastDown = 0;
+    head.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || e.target.closest('button')) return;
+      const now = performance.now();
+      if (now - lastDown < 380) { lastDown = 0; e.preventDefault(); restore(); return; }   // dois cliques: restaura
+      lastDown = now;
+      start(e, 'drag');
+    });
     el.querySelectorAll('.qrs').forEach(h => h.addEventListener('pointerdown', e => { e.stopPropagation(); start(e, 'resize', h.dataset.c); }));
     el.addEventListener('pointermove', e => {
       if (!op) return;
@@ -303,17 +388,265 @@
         const ax = left ? op.x + w : op.x, ay = top ? op.y + h : op.y;   // canto oposto fica fixo
         qp.s = ns; qp.x = left ? ax - w0 * ns : ax; qp.y = top ? ay - h0 * ns : ay;
       }
-      quickApply();
+      apply();
     });
-    const end = () => { if (!op) return; op = null; el.classList.remove('dragging', 'resizing'); quickSave(); };
+    const end = () => { if (!op) return; op = null; el.classList.remove('dragging', 'resizing'); save(); };
     el.addEventListener('pointerup', end);
     el.addEventListener('pointercancel', end);
-    head.addEventListener('dblclick', e => {
-      if (e.target.closest('button')) return;
-      el.style.cssText = ''; qp.x = qp.y = null; qp.s = 1;
-      quickApply(); quickSave();
+    function restore() { qp.x = qp.y = null; qp.s = 1; apply(); save(); }
+    // botão "–" do cabeçalho: recolhe/expande o conteúdo
+    const tog = head.querySelector('.mini');
+    if (tog) tog.addEventListener('click', () => {
+      el.classList.toggle('min');
+      tog.textContent = el.classList.contains('min') ? '+' : '–';
+      apply();
     });
-    window.addEventListener('resize', quickApply);
+    floats.push(apply);
+    // reajusta quando o painel ou a cena mudam de tamanho (fontes carregando, recolher/expandir, janela)
+    if (window.ResizeObserver) { const ro = new ResizeObserver(() => apply()); ro.observe(el); ro.observe(el.parentElement); }
+    floatResets.push(() => {
+      qp.x = qp.y = null; qp.s = 1;
+      el.classList.remove('min'); if (tog) tog.textContent = '–';
+      apply(); save();
+    });
+    return apply;
+  }
+  const floatResets = [];
+
+  /* ---------------------------------------------------- mostrar / esconder painéis */
+  const PANES_KEY = 'simuladorCarga.panes';
+  function setPane(id, show) {
+    const p = $('#' + id); if (!p) return;
+    p.hidden = !show;
+    document.body.classList.toggle('no-bottom', ['hud', 'diagramPanel', 'controls'].every(k => $('#' + k).hidden));
+    requestAnimationFrame(applyFloats);
+    try {
+      const sv = JSON.parse(localStorage.getItem(PANES_KEY) || '{}'); sv[id] = show;
+      localStorage.setItem(PANES_KEY, JSON.stringify(sv));
+    } catch (e) { /* sem storage */ }
+  }
+  function toggleAllPanes() {
+    const ids = ['quick', 'stab'];
+    const anyShown = ids.some(id => !$('#' + id).hidden);
+    ids.forEach(id => setPane(id, !anyShown));
+  }
+
+  const isPane = id => !$('#' + id).hidden;
+
+  /* --------------------------------------------------------- desfazer / refazer */
+  // grava a posição-alvo quando ela "assenta" (0,5 s sem mudar); desfazer anima de volta à anterior
+  function histReset() {
+    const j = JSON.stringify(tgt);
+    hist.stack = [{ json: j, state: clone(tgt) }]; hist.idx = 0; hist.lastJson = j;
+  }
+  function histTick(now) {
+    const j = JSON.stringify(tgt);
+    if (j !== hist.lastJson) { hist.lastJson = j; hist.changedAt = now; return; }
+    if (now - hist.changedAt > 500 && j !== hist.stack[hist.idx].json) {
+      hist.stack = hist.stack.slice(0, hist.idx + 1);
+      hist.stack.push({ json: j, state: clone(tgt) });
+      if (hist.stack.length > 80) hist.stack.shift();
+      hist.idx = hist.stack.length - 1;
+    }
+  }
+  const canUndo = () => hist.idx > 0, canRedo = () => hist.idx < hist.stack.length - 1;
+  function histGo(i) {
+    hist.idx = i;
+    tgt = clone(hist.stack[i].state);
+    st.load = tgt.load; st.extMode = tgt.extMode;
+    stabSeq = null; held.clear();
+    hist.lastJson = hist.stack[i].json;
+  }
+  const undo = () => { if (canUndo()) histGo(hist.idx - 1); };
+  const redo = () => { if (canRedo()) histGo(hist.idx + 1); };
+
+  /* -------------------------------------------------------------- cenários */
+  function scenarioData() {
+    return { app: 'simulador-carga', versao: 1, modelo: model.id, estado: clone(tgt), ajustes: { limiter: settings.limiter, speed: settings.speed }, vista: scene3d.view };
+  }
+  function applyScenario(d) {
+    if (!d || d.app !== 'simulador-carga' || !d.estado) throw new Error('arquivo não é um cenário do simulador');
+    if (d.modelo && CraneModels.get(d.modelo) && d.modelo !== model.id) loadModel(d.modelo);
+    const s0 = d.estado, ns = clone(st);
+    ['slew', 'cable', 'load'].forEach(k => { if (Number.isFinite(+s0[k])) ns[k] = +s0[k]; });
+    if (s0.extMode === 'seq' || s0.extMode === 'sync') ns.extMode = s0.extMode;
+    ['angles', 'ext', 'oExt', 'oLeg'].forEach(k => { if (Array.isArray(s0[k]) && s0[k].length === ns[k].length) ns[k] = s0[k].map(Number); });
+    dofs.forEach(dd => dd.set(ns, clamp(dd.get(ns), dd.min, dd.max)));
+    ns.load = clamp(ns.load, 0, model.maxLoad);
+    st = ns; tgt = clone(ns);
+    if (d.ajustes) { if (typeof d.ajustes.limiter === 'boolean') settings.limiter = d.ajustes.limiter; if ([1, 3, 10].includes(d.ajustes.speed)) settings.speed = d.ajustes.speed; }
+    stabSeq = null; held.clear();
+    Object.assign(pend, { ux: 0, uz: 0, vx: 0, vz: 0, prev: null, pvx: 0, pvz: 0 });
+    buildControls(); histReset();
+    if (d.vista) setView(d.vista);
+  }
+  function download(name, href) {
+    const a = document.createElement('a'); a.href = href; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+  function saveScenario() {
+    const blob = new Blob([JSON.stringify(scenarioData(), null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    download(`cenario-${model.id}.json`, url);
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    toast('Cenário salvo');
+  }
+  function openScenario() {
+    const inp = $('#fileOpen');
+    inp.value = '';
+    inp.onchange = () => {
+      const f = inp.files[0]; if (!f) return;
+      f.text().then(t => { applyScenario(JSON.parse(t)); toast('Cenário aberto · ' + f.name); })
+        .catch(err => dialog('Abrir cenário', `<p>Não foi possível abrir <b>${f.name}</b>:</p><p class="dlg-err">${err.message}</p>`));
+    };
+    inp.click();
+  }
+  const b64 = o => btoa(unescape(encodeURIComponent(JSON.stringify(o))));
+  const unb64 = t => JSON.parse(decodeURIComponent(escape(atob(t))));
+  function scenarioLink() { return location.origin + location.pathname + '?cenario=' + encodeURIComponent(b64(scenarioData())) + '#' + model.id; }
+  function copyText(text, okMsg) {
+    const done = () => toast(okMsg);
+    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done, () => fallback());
+    else fallback();
+    function fallback() {
+      const ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); done(); } catch (e) { dialog('Copiar', '<p>Copie manualmente:</p><textarea class="dlg-copy" readonly>' + text.replace(/</g, '&lt;') + '</textarea>'); }
+      ta.remove();
+    }
+  }
+  function copyReadings() {
+    const ev = lastEv, k = ev.kin;
+    const t = [
+      `Simulador de Carga · ${model.name}`,
+      `Raio: ${fmt(k.radius)} m · Ângulo ponta: ${fmt(k.booms[k.booms.length - 1].abs, 1)}°`,
+      `Altura gancho: ${fmt(k.hook.y)} m · Altura ponta: ${fmt(k.booms[k.booms.length - 1].ey)} m`,
+      `Capacidade: ${fmtKg(ev.cap.reason ? NaN : ev.cap.cap)} kg · Carga: ${fmtKg(st.load)} kg`,
+      `Momento: ${fmtKg(ev.moment)} / ${fmtKg(ev.cap.rated)} kgf·m · Utilização: ${ev.util >= 99 ? '—' : Math.round(ev.util * 100) + '%'}`,
+      `Giro: ${fmt(st.slew, 1)}° · Lanças: ${st.angles.map(a => fmt(a, 1) + '°').join(' / ')} · Extensões: ${st.ext.map(e => fmt(e, 2) + ' m').join(' / ')}`
+    ].join('\n');
+    copyText(t, 'Leituras copiadas');
+  }
+  function exportImage() {
+    download(`simulador-${model.id}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.png`, scene3d.snapshot());
+    toast('Imagem exportada');
+  }
+  function resetSim() { loadModel(model.id); toast('Simulação reiniciada'); }
+  function toggleFullscreen() {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
+  }
+  function setPaused(v) { paused = v; $('#pauseBadge').hidden = !v; }
+
+  /* ------------------------------------------------------- avisos e diálogos */
+  function toast(msg) {
+    const t = $('#toast');
+    t.textContent = msg; t.hidden = false;
+    t.classList.remove('show'); void t.offsetWidth; t.classList.add('show');
+    clearTimeout(toast.tm); toast.tm = setTimeout(() => { t.hidden = true; }, 2200);
+  }
+  function dialog(title, html) {
+    const back = $('#dlg');
+    back.querySelector('.dlg-title').textContent = title;
+    back.querySelector('.dlg-body').innerHTML = html;
+    back.hidden = false;
+    const close = () => { back.hidden = true; document.removeEventListener('keydown', onEsc, true); };
+    const onEsc = e => { if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); e.stopImmediatePropagation(); close(); } };
+    document.addEventListener('keydown', onEsc, true);
+    back.querySelectorAll('[data-close]').forEach(b => { b.onclick = close; });
+    back.onclick = e => { if (e.target === back) close(); };
+    back.querySelector('.dlg-ok').focus();
+  }
+  function showShortcuts() {
+    const rows = [
+      ...dofs.filter(d => d.keys).map(d => [`${d.keys[0]} / ${d.keys[1]}`, d.boom != null ? `${model.booms[d.boom].name} · ${d.label}` : d.label]),
+      ['← / →', 'Giro'], ['P', 'Patolas: estender / recolher todas'], ['H', 'Mostrar / esconder painéis flutuantes'],
+      ['Espaço', 'Pausar / continuar'], ['Ctrl+Z / Ctrl+Y', 'Desfazer / refazer movimento'],
+      ['Ctrl+O / Ctrl+S', 'Abrir / salvar cenário'], ['Ctrl+Shift+L', 'Copiar link do cenário'],
+      ['Ctrl+Shift+E', 'Exportar imagem'], ['Ctrl+Shift+C', 'Copiar leituras'], ['Ctrl+P', 'Imprimir'],
+      ['Alt+1 … Alt+5', 'Painéis (comando, patolas, indicadores, diagrama, comandos)'], ['F11', 'Tela cheia'], ['F1', 'Esta ajuda'],
+      ['Alt', 'Ativa a barra de menus (setas navegam, Enter executa, Esc fecha)'],
+      ['Mouse', 'Arrastar: girar câmera · botão direito: mover · roda: zoom · duplo clique: recentralizar']
+    ];
+    dialog('Atalhos de teclado', '<table class="dlg-keys">' + rows.map(([k, d]) => `<tr><td><kbd>${k}</kbd></td><td>${d}</td></tr>`).join('') + '</table>');
+  }
+  function showAbout() {
+    dialog('Sobre o Simulador de Carga', `
+      <div class="dlg-about"><img src="favicon.svg" alt="" width="56" height="56">
+      <div><b>Simulador de Carga · Guindaste Articulado 3D</b><br>
+      Modelos disponíveis: ${CraneModels.all().map(m => m.name).join(', ')}<br>
+      Modelo atual: <b>${model.name}</b> — ${model.description || ''}<br>
+      Feito em HTML, CSS e JavaScript com Three.js.<br>
+      <a href="${REPO_URL}" target="_blank" rel="noopener">${REPO_URL.replace('https://', '')}</a></div></div>
+      <p class="dlg-note">Simulação para fins de estudo e treinamento. Sempre consulte o manual e a tabela de carga oficiais do fabricante.</p>`);
+  }
+
+  /* -------------------------------------------------------------- menus */
+  function buildMenu() {
+    const views = [['3d', '&3D'], ['lateral', '&Lateral'], ['superior', '&Superior'], ['operador', '&Operador'], ['gancho', 'Seguir &gancho'], ['cabine', '&Cabine']];
+    const paneItem = (id, label, sc) => ({ label, shortcut: sc, checked: () => isPane(id), action: () => setPane(id, !isPane(id)) });
+    new MenuBar($('#menubar'), [
+      { label: '&Arquivo', items: [
+        { label: '&Reiniciar simulação', action: resetSim },
+        '-',
+        { label: '&Abrir cenário…', shortcut: 'Ctrl+O', action: openScenario },
+        { label: '&Salvar cenário…', shortcut: 'Ctrl+S', action: saveScenario },
+        { label: 'Copiar &link do cenário', shortcut: 'Ctrl+Shift+L', action: () => copyText(scenarioLink(), 'Link do cenário copiado') },
+        '-',
+        { label: '&Exportar imagem (PNG)…', shortcut: 'Ctrl+Shift+E', action: exportImage },
+        { label: '&Imprimir…', shortcut: 'Ctrl+P', action: () => window.print() },
+        '-',
+        { label: '&Modelo', items: () => CraneModels.all().map(m => ({ label: m.name, radio: true, checked: () => m.id === model.id, action: () => loadModel(m.id) })) }
+      ] },
+      { label: '&Editar', items: [
+        { label: '&Desfazer movimento', shortcut: 'Ctrl+Z', disabled: () => !canUndo(), action: undo },
+        { label: '&Refazer movimento', shortcut: 'Ctrl+Y', disabled: () => !canRedo(), action: redo },
+        '-',
+        { label: '&Copiar leituras', shortcut: 'Ctrl+Shift+C', action: copyReadings },
+        '-',
+        { label: 'C&arga no gancho', items: () => [0, ...model.loadChart.points.map(p => p.kg)].map(kg => ({
+          label: kg ? fmtKg(kg) + ' kg' : 'Sem carga', radio: true, checked: () => st.load === kg, action: () => setLoad(kg) })) }
+      ] },
+      { label: 'E&xibir', items: [
+        paneItem('quick', '&Comando rápido', 'Alt+1'),
+        paneItem('stab', '&Patolas', 'Alt+2'),
+        paneItem('hud', '&Indicadores', 'Alt+3'),
+        paneItem('diagramPanel', '&Diagrama de carga', 'Alt+4'),
+        paneItem('controls', 'Painel de co&mandos', 'Alt+5'),
+        { label: 'Mostrar / esconder &flutuantes', hint: 'H', action: toggleAllPanes },
+        { label: 'Restaurar &layout dos painéis', action: () => { ['quick', 'stab', 'hud', 'diagramPanel', 'controls'].forEach(id => setPane(id, true)); floatResets.forEach(f => f()); toast('Layout restaurado'); } },
+        '-',
+        { label: 'Câme&ra', items: views.map(([v, l]) => ({ label: l, radio: true, checked: () => scene3d.view === v, action: () => setView(v) })) },
+        { label: 'Recen&tralizar câmera', hint: 'Duplo clique', action: () => setView(scene3d.view === 'gancho' || scene3d.view === 'operador' ? '3d' : scene3d.view) },
+        '-',
+        { label: '&Grade do piso', checked: () => scene3d.grid.visible, action: () => scene3d.setGrid(!scene3d.grid.visible) },
+        { label: '&Anéis de raio', checked: () => scene3d.ringsOn !== false, action: () => scene3d.setRings(scene3d.ringsOn === false) },
+        '-',
+        { label: '&Tela cheia', shortcut: 'F11', checked: () => !!document.fullscreenElement, action: toggleFullscreen }
+      ] },
+      { label: '&Simulação', items: [
+        { label: '&Pausar', shortcut: 'Espaço', checked: () => paused, action: () => setPaused(!paused) },
+        { label: '&Limitador de momento', checked: () => settings.limiter, action: () => { settings.limiter = !settings.limiter; } },
+        { label: '&Velocidade', items: [1, 3, 10].map(v => ({ label: v + '×', radio: true, checked: () => settings.speed === v, action: () => { settings.speed = v; } })) },
+        { label: '&Extensões', disabled: () => !model.booms.some(b => b.extensions.length > 1), items: [
+          { label: '&Sequencial', radio: true, checked: () => tgt.extMode === 'seq', action: () => { st.extMode = tgt.extMode = 'seq'; } },
+          { label: 'Si&ncronizado', radio: true, checked: () => tgt.extMode === 'sync', action: () => { st.extMode = tgt.extMode = 'sync'; } }
+        ] },
+        '-',
+        { label: 'Pa&tolas', items: [
+          { label: '&Estender todas', hint: 'P', action: () => stabAll(true) },
+          { label: '&Recolher todas', action: () => stabAll(false) }
+        ] },
+        { label: 'P&osições', items: () => model.presets.map(p => ({ label: p.name, action: () => applyPreset(tgt, p) })) }
+      ] },
+      { label: 'Aj&uda', items: [
+        { label: '&Atalhos de teclado', shortcut: 'F1', action: showShortcuts },
+        { label: '&Diagrama de carga original', disabled: () => !model.chartImage, action: () => { setPane('diagramPanel', true); const img = $('#chartImg'); if (img.hidden) $('#btnChartImg').click(); $('#diagramPanel').scrollIntoView({ behavior: 'smooth', block: 'center' }); } },
+        '-',
+        { label: '&Código-fonte no GitHub', action: () => window.open(REPO_URL, '_blank', 'noopener') },
+        { label: '&Sobre o Simulador de Carga', action: showAbout }
+      ] }
+    ]);
   }
 
   function setLoad(v) {
@@ -338,6 +671,7 @@
     });
     const sync = () => btns.forEach(([v, b]) => b.classList.toggle('on', get() === v));
     sync();
+    (ui.segSyncs = ui.segSyncs || []).push(sync);
     return w;
   }
 
@@ -391,6 +725,10 @@
 
   /* ------------------------------------------------------------- simulação */
   function applyKeys(dt) {
+    held.forEach((dir, id) => {
+      const d = dof(id); if (!d) return;
+      d.set(tgt, clamp(d.get(tgt) + dir * d.speed * settings.speed * dt, d.min, d.max));
+    });
     dofs.forEach(d => {
       if (!d.keys) return;
       let up = keys.has(d.keys[0]), dn = keys.has(d.keys[1]);
@@ -406,6 +744,13 @@
     for (const d of dofs) {
       const a = d.get(st), t = d.get(tgt);
       if (a === t) continue;
+      // intertravamento: a viga só se move com o pé daquela patola recolhido
+      if (d.stab === 'ext' && st.oLeg[d.k] > 0.005) {
+        d.set(tgt, a); held.delete(d.id);
+        blockedUntil = performance.now() + 2000;
+        blockedMsg = `Movimento bloqueado · suba o pé da patola ${d.code} antes de mover a viga`;
+        continue;
+      }
       const step = d.speed * settings.speed * dt;
       const v = Math.abs(t - a) <= step ? t : a + Math.sign(t - a) * step;
       d.set(st, v);
@@ -462,7 +807,7 @@
       const sv = inv ? d.max + d.min - tv : tv;
       if (Math.abs(parseFloat(input.value) - sv) > 1e-6) input.value = sv;
       input.style.setProperty('--p', ((sv - d.min) / (d.max - d.min) * 100) + '%');
-      out.innerHTML = fmt(av, d.dec) + `<i>${d.unit}</i>`;
+      out.innerHTML = d.stab === 'leg' && av >= 0.999 ? 'SOLO' : fmt(av * (d.disp || 1), d.dec) + `<i>${d.unit}</i>`;
       row.classList.toggle('moving', Math.abs(tv - av) > 1e-3);
       if (sub) sub.textContent = `absoluto ${fmt(kin.booms[d.boom].abs, 1)}° · comprimento ${fmt(kin.booms[d.boom].len, 2)} m`;
     });
@@ -478,12 +823,20 @@
       if (+r.value !== st.load) r.value = st.load;
       r.style.setProperty('--p', lp);
     });
-    if (ui.loadNum && document.activeElement !== ui.loadNum && +ui.loadNum.value !== st.load) ui.loadNum.value = st.load;
+    if (ui.loadNum && document.activeElement !== ui.loadNum && (ui.loadNum.value === '' || +ui.loadNum.value !== st.load)) ui.loadNum.value = st.load;
     if (ui.quickLoad) ui.quickLoad.out.innerHTML = fmtKg(st.load);
 
-    const outState = st.outrigger >= 0.999 ? 'ext' : st.outrigger <= 0.001 ? 'ret' : 'mov';
-    ui.outBtn.textContent = tgt.outrigger > 0.5 ? (outState === 'ext' ? 'Estendidas · recolher' : 'Estendendo…') : (outState === 'ret' ? 'Recolhidas · estender' : 'Recolhendo…');
+    const okN = st.oExt.filter((v, k) => v >= 0.999 && st.oLeg[k] >= 0.999).length, nO = st.oExt.length;
+    const outState = okN === nO ? 'ext' : allOff(st.oExt) && allOff(st.oLeg) ? 'ret' : 'mov';
+    ui.outBtn.textContent = stabSeq ? (stabSeq.mode === 'extend' ? 'Estendendo…' : 'Recolhendo…')
+      : outState === 'ext' ? 'Apoiadas · recolher' : outState === 'ret' ? 'Recolhidas · estender' : 'Parcial · estender';
     ui.outBtn.classList.toggle('on', outState === 'ext');
+    const sf = [[okN === nO ? 'ok' : 'warn', `${okN}/${nO} APOIADAS`]];
+    if (stabSeq) sf.push(['', stabSeq.mode === 'extend' ? 'ESTENDENDO…' : 'RECOLHENDO…']);
+    if (ev.susp > 0 && okN < nO) sf.push(['danger', 'CARGA SUSPENSA']);
+    const sh = sf.map(([c, t]) => `<span class="flag ${c}">${t}</span>`).join('');
+    if (ui.stabFlagsHtml !== sh) { $('#stabFlags').innerHTML = sh; ui.stabFlagsHtml = sh; }
+    (ui.segSyncs || []).forEach(f => f());
     ui.limBtn.textContent = settings.limiter ? 'Ligado' : 'Desligado';
     ui.limBtn.classList.toggle('on', settings.limiter);
 
@@ -509,7 +862,7 @@
     $('#hud').dataset.level = lvl;
 
     const flags = [];
-    flags.push(outState === 'ext' ? ['ok', 'PATOLAS OK'] : outState === 'ret' ? ['warn', 'PATOLAS RECOLHIDAS'] : ['warn', 'PATOLAS EM MOVIMENTO']);
+    flags.push(outState === 'ext' ? ['ok', 'PATOLAS OK'] : outState === 'ret' ? ['warn', 'PATOLAS RECOLHIDAS'] : ['warn', `PATOLAS ${okN}/${nO}`]);
     flags.push(settings.limiter ? ['ok', 'LIMITADOR ON'] : ['danger', 'LIMITADOR OFF']);
     const mbe = model.loadChart.momentByExtension;
     const eb = mbe ? kin.booms[mbe.boom] : kin.booms.find(b => b.outs.length);
@@ -550,8 +903,10 @@
   let last = performance.now();
   function loop(now) {
     const dt = Math.min(0.05, (now - last) / 1000); last = now;
-    applyKeys(dt);
-    const ev = stepDofs(dt);
+    let ev;
+    if (!paused) { applyKeys(dt); stabSeqTick(); ev = stepDofs(dt); }
+    else ev = evaluate(st);
+    histTick(now);
     lastEv = ev;
     const { tipW, hookW } = pendulum(ev, dt);
     lastHookW.copy(hookW);
@@ -567,7 +922,8 @@
     if (t && (t.tagName === 'SELECT' || (t.tagName === 'INPUT' && t.type !== 'range'))) return;
     const k = e.key.toUpperCase();
     if (t && t.type === 'range' && k.startsWith('ARROW')) return;
-    if (down && k === 'P' && !e.repeat) { tgt.outrigger = tgt.outrigger > 0.5 ? 0 : 1; return; }
+    if (down && k === 'P' && !e.repeat) { stabToggleAll(); return; }
+    if (down && k === 'H' && !e.repeat) { toggleAllPanes(); return; }
     if (down) keys.add(k); else keys.delete(k);
     if (k.startsWith('ARROW')) e.preventDefault();
   }
@@ -589,12 +945,8 @@
       $('#btnChartImg').classList.toggle('on', !img.hidden);
       $('#btnChartImg').textContent = img.hidden ? 'ver original' : 'ver ao vivo';
     });
-    $('#quickToggle').addEventListener('click', () => {
-      const q = $('#quick');
-      q.classList.toggle('min');
-      $('#quickToggle').textContent = q.classList.contains('min') ? '+' : '–';
-      quickApply();
-    });
+    $('#stabExtAll').addEventListener('click', () => stabAll(true));
+    $('#stabRetAll').addEventListener('click', () => stabAll(false));
     // duplo clique na cena: recentraliza a vista atual no caminhão
     $('#viewport').addEventListener('dblclick', () => setView(scene3d.view === 'gancho' || scene3d.view === 'operador' ? '3d' : scene3d.view));
     window.addEventListener('keydown', e => onKey(e, true));
@@ -602,8 +954,18 @@
     window.addEventListener('blur', () => keys.clear());
 
     const hash = decodeURIComponent(location.hash.slice(1));
-    initQuickPanel();
+    makeFloat($('#quick'), 'simuladorCarga.quickPanel.v2');
+    makeFloat($('#stab'), 'simuladorCarga.stabPanel');
+    window.addEventListener('resize', applyFloats);
+    try {
+      const sv = JSON.parse(localStorage.getItem(PANES_KEY) || '{}');
+      Object.keys(sv).forEach(id => { if (sv[id] === false) setPane(id, false); });
+    } catch (e) { /* sem storage */ }
     loadModel(CraneModels.get(hash) ? hash : CraneModels.all()[0].id);
+    buildMenu();
+    // cenário compartilhado por link (?cenario=...)
+    const qs = new URLSearchParams(location.search).get('cenario');
+    if (qs) { try { applyScenario(unb64(qs)); toast('Cenário carregado do link'); } catch (e) { console.warn('cenário inválido no link', e); } }
     requestAnimationFrame(t => { last = t; loop(t); });
   }
 

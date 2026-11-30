@@ -31,12 +31,20 @@
     if (v.bed) out.push({ x0: v.bed.x0, x1: v.bed.x1, hw: v.width / 2, top: v.bed.top, name: 'carroceria' });
     out.push({ x0: c.x - 0.58, x1: c.x + 0.58, hw: v.width / 2, top: c.baseHeight, name: 'base do guindaste' });
     out.push({ x0: c.x - 0.45, x1: c.x + 0.45, hw: 0.45, top: c.pivotHeight + 0.35, name: 'coluna' });
-    const p1 = Math.max(0, Math.min(1, (st.outrigger ?? 1) / 0.6));
-    (model.stabilizers || []).forEach(sd => {
-      const half = sd.retracted / 2 + (sd.extended / 2 - sd.retracted / 2) * p1;
+    (model.stabilizers || []).forEach((sd, i) => {
+      const e = st.oExt ? Math.max(st.oExt[i * 2] ?? 1, st.oExt[i * 2 + 1] ?? 1) : 1;
+      const half = sd.retracted / 2 + (sd.extended / 2 - sd.retracted / 2) * e;
       out.push({ x0: sd.x - 0.18, x1: sd.x + 0.18, hw: half + 0.3, top: (sd.y ?? 0.95) + 0.16, name: 'patola' });
     });
     return out;
+  }
+
+  /** Patolas: todas as vigas estendidas e todos os pés no solo.
+   *  Estado por patola: st.oExt[k] (viga 0..1) e st.oLeg[k] (pé 0..1), k = estabilizador*2 + lado
+   *  (lado 0 = direita / -z, lado 1 = esquerda / +z). */
+  function stabOk(st) {
+    if (!st.oExt) return true;
+    return st.oExt.every(v => v >= 0.999) && st.oLeg.every(v => v >= 0.999);
   }
 
   /** Superfície mais alta sob a área (wx, wz) ± half. */
@@ -107,7 +115,7 @@
     const last = pts.length - 1;
     const maxCap = ch.maxCapacity ?? pts[0].kg;
 
-    if (ch.requiresStabilizers && st.outrigger < 0.999) res.reason = 'PATOLAS NÃO ESTENDIDAS';
+    if (ch.requiresStabilizers && !stabOk(st)) res.reason = 'PATOLAS NÃO APOIADAS';
     if (r > pts[last].r + 0.1) { res.inChart = false; res.reason = res.reason || 'FORA DO DIAGRAMA DE CARGA'; return res; }
 
     let cap, mr;
@@ -209,5 +217,5 @@
     return { pts, bins, maxR, maxH, cx, cy };
   }
 
-  window.Kin = { DEG, maxExt, sectionOuts, loadSize, solve, capacity, collisions, envelope };
+  window.Kin = { DEG, stabOk, maxExt, sectionOuts, loadSize, solve, capacity, collisions, envelope };
 })();
