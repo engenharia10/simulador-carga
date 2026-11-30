@@ -175,8 +175,9 @@
           }
         }
         // lança atravessando a carga / gancho (caixa alinhada ao mundo, centrada sob o gancho).
-        // A última lança é a que sustenta o cabo (a carga pende da roldana da ponta) — fica fora desta checagem.
-        if (i === kin.booms.length - 1) continue;
+        // A última lança sustenta o cabo: apontando para cima, a carga pende abaixo da ponta, rente à lança
+        // (sem colisão real); apontando para baixo, ela pode descer sobre a carga apoiada — aí é checada.
+        if (i === kin.booms.length - 1 && b.dy >= 0) continue;
         for (const o of hang) {
           if (Math.abs(wx - hwx) < o.hw + hh && Math.abs(wz - hwz) < o.hw + hh && py + hh > o.y0 && py - hh < o.y1) {
             count++; what = 'lança × ' + o.name;
