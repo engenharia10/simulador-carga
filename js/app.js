@@ -826,13 +826,16 @@
     if (ui.loadNum && document.activeElement !== ui.loadNum && (ui.loadNum.value === '' || +ui.loadNum.value !== st.load)) ui.loadNum.value = st.load;
     if (ui.quickLoad) ui.quickLoad.out.innerHTML = fmtKg(st.load);
 
-    const okN = st.oExt.filter((v, k) => v >= 0.999 && st.oLeg[k] >= 0.999).length, nO = st.oExt.length;
+    // apoiada = pé no solo (viga pode estar parcial → capacidade reduzida)
+    const okN = st.oLeg.filter(v => v >= 0.999).length, nO = st.oLeg.length;
+    const sFac = ev.cap.stabFactor ?? 1, partial = sFac < 0.999;
     const outState = okN === nO ? 'ext' : allOff(st.oExt) && allOff(st.oLeg) ? 'ret' : 'mov';
     ui.outBtn.textContent = stabSeq ? (stabSeq.mode === 'extend' ? 'Estendendo…' : 'Recolhendo…')
       : outState === 'ext' ? 'Apoiadas · recolher' : outState === 'ret' ? 'Recolhidas · estender' : 'Parcial · estender';
     ui.outBtn.classList.toggle('on', outState === 'ext');
     const sf = [[okN === nO ? 'ok' : 'warn', `${okN}/${nO} APOIADAS`]];
     if (stabSeq) sf.push(['', stabSeq.mode === 'extend' ? 'ESTENDENDO…' : 'RECOLHENDO…']);
+    if (okN === nO && partial) sf.push(['warn', `VIGAS PARCIAIS · CAPACIDADE ${Math.round(sFac * 100)}%`]);
     if (ev.susp > 0 && okN < nO) sf.push(['danger', 'CARGA SUSPENSA']);
     const sh = sf.map(([c, t]) => `<span class="flag ${c}">${t}</span>`).join('');
     if (ui.stabFlagsHtml !== sh) { $('#stabFlags').innerHTML = sh; ui.stabFlagsHtml = sh; }
@@ -847,7 +850,7 @@
     $('#roAngle').textContent = fmt(lb.abs, 1);
     const capShow = ev.cap.reason ? (ev.cap.inChart && ev.cap.chartCap ? ev.cap.chartCap : NaN) : ev.cap.cap;
     $('#roCap').textContent = fmtKg(capShow);
-    $('#roCapNote').textContent = ev.cap.reason ? (ev.cap.inChart ? 'bloqueado' : 'fora') : ev.cap.maxed ? 'máx.' : '';
+    $('#roCapNote').textContent = ev.cap.reason ? (ev.cap.inChart ? 'bloqueado' : 'fora') : (ev.cap.stabFactor ?? 1) < 0.999 ? `patolas ${Math.round(ev.cap.stabFactor * 100)}%` : ev.cap.maxed ? 'máx.' : '';
     $('#roLoad').textContent = fmtKg(st.load);
     $('#roLoadNote').textContent = st.load <= 0 ? '' : kin.grounded ? (kin.restOn === 'solo' ? 'apoiada' : (kin.restOn === 'chassi' ? 'no ' : 'na ') + kin.restOn) : 'suspensa';
     $('#roMoment').textContent = fmtKg(ev.moment);
@@ -862,7 +865,8 @@
     $('#hud').dataset.level = lvl;
 
     const flags = [];
-    flags.push(outState === 'ext' ? ['ok', 'PATOLAS OK'] : outState === 'ret' ? ['warn', 'PATOLAS RECOLHIDAS'] : ['warn', `PATOLAS ${okN}/${nO}`]);
+    flags.push(outState === 'ext' ? (partial ? ['warn', `PATOLAS PARCIAIS ${Math.round(sFac * 100)}%`] : ['ok', 'PATOLAS OK'])
+      : outState === 'ret' ? ['warn', 'PATOLAS RECOLHIDAS'] : ['warn', `PATOLAS ${okN}/${nO}`]);
     flags.push(settings.limiter ? ['ok', 'LIMITADOR ON'] : ['danger', 'LIMITADOR OFF']);
     const mbe = model.loadChart.momentByExtension;
     const eb = mbe ? kin.booms[mbe.boom] : kin.booms.find(b => b.outs.length);

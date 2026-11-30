@@ -39,12 +39,25 @@
     return out;
   }
 
-  /** Patolas: todas as vigas estendidas e todos os pés no solo.
+  /** Patolas apoiadas = todos os pés no solo (a viga pode estar parcial).
    *  Estado por patola: st.oExt[k] (viga 0..1) e st.oLeg[k] (pé 0..1), k = estabilizador*2 + lado
    *  (lado 0 = direita / -z, lado 1 = esquerda / +z). */
   function stabOk(st) {
-    if (!st.oExt) return true;
-    return st.oExt.every(v => v >= 0.999) && st.oLeg.every(v => v >= 0.999);
+    if (!st.oLeg) return true;
+    return st.oLeg.every(v => v >= 0.999);
+  }
+
+  /** Fator de capacidade pela largura de apoio: com viga parcial a base fica mais estreita.
+   *  = menor (meia-largura atual ÷ meia-largura com a viga toda estendida) entre as patolas. */
+  function stabFactor(model, st) {
+    if (!st.oExt) return 1;
+    let f = 1;
+    (model.stabilizers || []).forEach((sd, i) => [0, 1].forEach(j => {
+      const e = Math.max(0, Math.min(1, st.oExt[i * 2 + j] ?? 1));
+      const full = sd.extended / 2, ret = sd.retracted / 2;
+      f = Math.min(f, (ret + (full - ret) * e) / full);
+    }));
+    return f;
   }
 
   /** Superfície mais alta sob a área (wx, wz) ± half. */
@@ -135,6 +148,11 @@
         res.idx = i + 1;
       }
     }
+    // patolas com viga parcial: momento admissível reduzido pela largura de apoio
+    if (ch.requiresStabilizers) {
+      res.stabFactor = stabFactor(model, st);
+      mr *= res.stabFactor;
+    }
     cap = mr / Math.max(r, 0.01);
     if (cap >= maxCap) { cap = maxCap; res.maxed = true; }
 
@@ -218,5 +236,5 @@
     return { pts, bins, maxR, maxH, cx, cy };
   }
 
-  window.Kin = { DEG, stabOk, maxExt, sectionOuts, loadSize, solve, capacity, collisions, envelope };
+  window.Kin = { DEG, stabOk, stabFactor, maxExt, sectionOuts, loadSize, solve, capacity, collisions, envelope };
 })();
