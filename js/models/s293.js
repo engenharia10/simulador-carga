@@ -14,6 +14,7 @@ CraneModels.register({
   name: 'S293',
   description: 'Articulado · 2ª lança + 5 extensões hidráulicas · 21,2 t·m · alcance 14,0 m · altura 17,3 m',
   chartImage: 's293.jpg',
+  decal: 'ALFATRONIC',                    // inscrição na lança principal
   defaultLoad: 1000,
   maxLoad: 7000,
   defaultPreset: 'Carga na carroceria',   // ao iniciar: carga apoiada na carroceria

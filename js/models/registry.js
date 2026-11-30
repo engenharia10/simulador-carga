@@ -14,6 +14,7 @@
  *   name*: 'Nome exibido',
  *   description: 'Texto curto',
  *   chartImage: 'arquivo.jpg',           // diagrama original (opcional)
+ *   decal: 'TEXTO',                      // inscrição na lança principal (padrão: nome do modelo)
  *   defaultLoad: 1000,                    // kg
  *   maxLoad: 7000,                        // limite do controle de carga (kg)
  *   defaultPreset: 'Trabalho',

@@ -118,7 +118,9 @@
   const decalTex = text => canvasTex(512, 128, (g, w, h) => {
     g.clearRect(0, 0, w, h);
     g.fillStyle = '#121212'; g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.font = '800 92px "Saira Condensed", Arial Narrow, sans-serif';
+    // ajusta a fonte para o texto caber no adesivo (ex.: "ALFATRONIC")
+    let fs = 92;
+    do { g.font = `800 ${fs}px "Saira Condensed", Arial Narrow, sans-serif`; fs -= 2; } while (g.measureText(text).width > w * 0.92 && fs > 20);
     g.fillText(text, w / 2, h / 2 + 4);
   });
 

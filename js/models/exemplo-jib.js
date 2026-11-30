@@ -7,6 +7,7 @@ CraneModels.register({
   id: 'exemplo-jib',
   name: 'Exemplo JIB (fictício)',
   description: 'Modelo ilustrativo · 3 lanças (principal + articulada + JIB) · dados fictícios',
+  decal: 'ALFATRONIC',
   defaultLoad: 800,
   maxLoad: 10000,
   defaultPreset: 'Carga na carroceria',
