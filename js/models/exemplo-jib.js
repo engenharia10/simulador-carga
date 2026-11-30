@@ -9,7 +9,7 @@ CraneModels.register({
   description: 'Modelo ilustrativo · 3 lanças (principal + articulada + JIB) · dados fictícios',
   defaultLoad: 800,
   maxLoad: 10000,
-  defaultPreset: 'Trabalho',
+  defaultPreset: 'Carga na carroceria',
   stabilizerTime: 9,
 
   colors: { boom: '#d4471f', column: '#d4471f', base: '#2a2d31' },
@@ -69,6 +69,7 @@ CraneModels.register({
   },
 
   presets: [
+    { name: 'Carga na carroceria', slew: 0, angles: [78, -40, -30], ext: [0, 0, 0], cable: 5.23 },
     { name: 'Transporte', slew: 0, angles: [80, -162, -110], ext: [0, 0, 0], cable: 0.4 },
     { name: 'Trabalho', slew: -30, angles: [55, -50, -20], ext: [0, 4, 0], cable: 3.0 },
     { name: 'Alcance máx.', slew: 0, angles: [45, -45, 0], ext: [0, 8, 3.2], cable: 2.0 },

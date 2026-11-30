@@ -16,7 +16,7 @@ CraneModels.register({
   chartImage: 's293.jpg',
   defaultLoad: 1000,
   maxLoad: 7000,
-  defaultPreset: 'Trabalho',
+  defaultPreset: 'Carga na carroceria',   // ao iniciar: carga apoiada na carroceria
   stabilizerTime: 8,
 
   colors: { boom: '#f2b100', column: '#f2b100', base: '#2c3035' },
@@ -79,6 +79,7 @@ CraneModels.register({
   },
 
   presets: [
+    { name: 'Carga na carroceria', slew: 0, angles: [72, -80], ext: [0, 0], cable: 2.12 },
     { name: 'Transporte', slew: 0, angles: [80, -162], ext: [0, 0], cable: 0.4 },
     { name: 'Trabalho', slew: 25, angles: [60, -68], ext: [0, 4], cable: 2.0 },
     { name: 'Raio mínimo', slew: 0, angles: [78, -78], ext: [0, 0], cable: 2.0 },
