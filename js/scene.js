@@ -815,7 +815,7 @@
           const foot = THREE.MathUtils.lerp(y - 0.62, 0.1, p2);
           rod.position.set(sd.x, (top + foot) / 2, z); rod.scale.y = Math.max(0.01, top - foot);
           pad.position.set(sd.x, foot, z);
-          mat.visible = p1 >= 0.999;
+          mat.visible = p2 > 0.02;            // calço acompanha o pé: aparece sob ele sempre que o pé desce
           mat.position.set(sd.x, 0.035, z);
         });
       });
