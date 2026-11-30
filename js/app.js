@@ -585,7 +585,7 @@
   function buildMenu() {
     const views = [['3d', '&3D'], ['lateral', '&Lateral'], ['superior', '&Superior'], ['operador', '&Operador'], ['gancho', 'Seguir &gancho'], ['cabine', '&Cabine']];
     const paneItem = (id, label, sc) => ({ label, shortcut: sc, checked: () => isPane(id), action: () => setPane(id, !isPane(id)) });
-    new MenuBar($('#menubar'), [
+    new MenuBar($('#wmenu'), [
       { label: '&Arquivo', items: [
         { label: '&Reiniciar simulação', action: resetSim },
         '-',
@@ -929,6 +929,8 @@
   }
 
   function init() {
+    try { history.scrollRestoration = 'manual'; } catch (e) { /* antigo */ }
+    window.scrollTo(0, 0);
     if (!window.THREE || !THREE.OrbitControls) {
       document.body.innerHTML = '<p style="padding:24px;font-family:sans-serif;color:#fff">Não foi possível carregar o Three.js (verifique a conexão com a internet).</p>';
       return;

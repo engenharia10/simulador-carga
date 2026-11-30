@@ -31,8 +31,8 @@ button { font: inherit; color: inherit; }
 
 /* ----------------------------------------------------------------- topo */
 /* ------------------------------------------------- barra de menus (Windows) */
-.menubar {
-  position: relative; z-index: 20;
+.wmenu {
+  position: sticky; top: 0; z-index: 20;
   display: flex; align-items: stretch; height: 28px; padding: 0 6px;
   background: #0c0e10; border-bottom: 1px solid #1f2328;
   font: 400 13px "Segoe UI", system-ui, -apple-system, sans-serif; user-select: none;
@@ -42,8 +42,8 @@ button { font: inherit; color: inherit; }
   padding: 0 10px; margin: 2px 0; border-radius: 4px; cursor: default;
 }
 .mb-top u { text-decoration: none; }
-.menubar.alt-mode .mb-top u, .mb-drop u { text-decoration: none; }
-.menubar.alt-mode .mb-top u { text-decoration: underline; }
+.wmenu.alt-mode .mb-top u, .mb-drop u { text-decoration: none; }
+.wmenu.alt-mode .mb-top u { text-decoration: underline; }
 .mb-top:hover, .mb-top.kb { background: #22262b; color: #fff; }
 .mb-top.open { background: #2d3238; color: #fff; }
 .mb-drop {
@@ -453,7 +453,7 @@ input[type=range]::-moz-range-thumb { width: 10px; height: 20px; border-radius: 
 
 @media print {
   body { background: #fff; color: #000; overflow: visible; }
-  .menubar, .topbar .views, .quick, .toast, .pause-badge, .alarm, .dlg-back, .qrs { display: none !important; }
+  .wmenu, .topbar .views, .quick, .toast, .pause-badge, .alarm, .dlg-back, .qrs { display: none !important; }
   .view-wrap { height: 60vh; margin: 0; }
   .panel { box-shadow: none; backdrop-filter: none; break-inside: avoid; }
 }
